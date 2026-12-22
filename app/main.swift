@@ -144,7 +144,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         auto.isEnabled = n != nil
         auto.state = n.map(enabled.contains) == true ? .on : .off
         auto.title = "Watch " + (CWWiFiClient.shared().interface()?.ssid() ?? "this network")
-        checkNow(full: false)
+        checkNow(full: true)
     }
 
     // Networks with auto-check on, by router MAC: macOS hides the Wi-Fi name (SSID) from apps without Location access.
