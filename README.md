@@ -1,6 +1,6 @@
 # +Móvil Panamá fiber: intermittent drops to ~15 Mbps
 
-**Resumen en español:** En una línea Internet Fibra 1.0 GIGA (1000 Megas) de +Móvil (Cable & Wireless Panamá), la bajada cae de forma intermitente a unos 15 Mbps y se queda ahí. Las caídas tienen casi siempre el mismo nivel (6 a 21 Mbps), sin pérdida de paquetes. Cambiar la dirección MAC Wi-Fi de la computadora devolvió la velocidad en 15 de 17 intentos, pero el problema siempre volvió. Del 19 al 21 de diciembre de 2026, 74 de 76 pruebas dieron menos de 30 Mbps. Si le pasa lo mismo, este repositorio tiene las herramientas para medirlo y documentarlo.
+> **Resumen en español:** En una línea Internet Fibra 1.0 GIGA (1000 Megas) de +Móvil (Cable & Wireless Panamá), la bajada cae de forma intermitente a unos 15 Mbps y se queda ahí. Las caídas tienen casi siempre el mismo nivel (1 a 21 Mbps), sin pérdida de paquetes. Cambiar la dirección MAC Wi-Fi de la computadora devolvió la velocidad en 15 de 17 intentos, pero el problema siempre volvió. Del 19 al 21 de diciembre de 2026, 74 de 76 pruebas dieron menos de 30 Mbps. Si le pasa lo mismo, este repositorio tiene las herramientas para medirlo y documentarlo.
 
 This is a record from one +Móvil (Cable & Wireless Panamá) customer on the "Internet Fibra 1.0 GIGA (1000 Megas)" plan. It is published so that other customers can compare it with what they see, and measure their own line. It is not the brand MásMóvil from Spain.
 
@@ -56,6 +56,8 @@ launchctl load ~/Library/LaunchAgents/local.netlog.plist
 Gives Wi-Fi a random, locally administered MAC address. It measures the speed before and after, and how long the internet drops (usually 10–40 s). Each run adds a row to `mac-changes.csv`. It asks for your password. Run `./new-mac.sh --test` to check its calculations without changing anything.
 
 ### `app/`: NetlogReset menu bar app
+
+![NetlogReset menu: download speed in green, "Watch" Wi-Fi name, "Reset now", "Open log", "Quit"](docs/menu.png)
 
 The menu bar shows the latest download speed. Click it to run a quick check: the title shows the speed live, and turns green above 50 Mbps. If the speed is still under 50 Mbps after 5 MB, the title turns yellow, and 1 s later red. On red, a window counts down 30 s and then runs `new-mac.sh`. Click "Dismiss" to skip it (this pauses automatic checks for 15 min) or "Do now" to skip the wait.
 
