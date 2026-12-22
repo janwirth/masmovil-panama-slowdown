@@ -176,16 +176,36 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         first = Date()
         let s = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: .main)
         session = s
-        s.dataTask(with: URL(string: "https://speed.cloudflare.com/__down?bytes=50000000")!).resume()
+        // Apple's networkQuality server: a 4 GB file; ask for the first 50 MB. Cloudflare rate-limits checks every 10 s (HTTP 429).
+        var r = URLRequest(url: URL(string: "https://mensura.cdn-apple.com/api/v1/gm/large")!)
+        r.setValue("bytes=0-49999999", forHTTPHeaderField: "Range")
+        s.dataTask(with: r).resume()
         show("↓…", .labelColor)
         after(30) { self.slow() } // no answer at all counts as slow
     }
 
-    var mbps: Double { Double(got) * 8 / max(Date().timeIntervalSince(first), 0.001) / 1e6 }
+    var samples: [(t: Date, got: Int)] = []
+    /// Rate over the last 0.3 s, once there is that much data; before that, since the first byte.
+    /// The average since the first byte stays low on a fast line while TCP ramps up.
+    var mbps: Double {
+        let now = Date()
+        let base = samples.last { now.timeIntervalSince($0.t) >= 0.3 } ?? (first, 0)
+        return Double(got - base.got) * 8 / max(now.timeIntervalSince(base.t), 0.001) / 1e6
+    }
 
     func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         first = Date() // time from the first byte, so connection setup does not count
+        samples = []
+        // A server error says nothing about the line: show it grey, do not reset.
+        if let h = response as? HTTPURLResponse, !(200...299).contains(h.statusCode) {
+            got = 0
+            timers.forEach { $0.invalidate() }; timers = []
+            session?.invalidateAndCancel(); session = nil
+            show("↓? \(h.statusCode)", .secondaryLabelColor)
+            completionHandler(.cancel)
+            return
+        }
         completionHandler(.allow)
     }
 
@@ -193,6 +213,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         guard s === session else { return } // late data from a cancelled check
         let wasUnder5 = got < 5_000_000
         got += data.count
+        samples.append((Date(), got))
+        samples.removeAll { Date().timeIntervalSince($0.t) > 2 }
         // Under 1 MB the rate is noise: one early burst can look fast.
         if got >= 1_000_000 && mbps > 50 { finish(.systemGreen); return }
         if wasUnder5 && got >= 5_000_000 { after(1) { self.slow() } }

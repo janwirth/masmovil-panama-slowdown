@@ -18,7 +18,7 @@ done
 { echo "== $t"; traceroute -n -q 3 -w 2 -m 12 1.1.1.1; } >> traceroute.log 2>&1
 # Quick check: 5 MB is about 2 s at the throttled ~20 Mbps. It reads low on fast lines (TCP ramp-up), so it only flags.
 [ -f quick.csv ] || echo "time,iface,down_mbps" > quick.csv
-q=$(curl -s -o /dev/null -m 20 -w "%{speed_download}" "https://speed.cloudflare.com/__down?bytes=5000000" | awk "{printf \"%.1f\", \$1*8/1000000}")
+q=$(curl -s -o /dev/null -m 20 -w "%{speed_download}" -r 0-4999999 "https://mensura.cdn-apple.com/api/v1/gm/large" | awk "{printf \"%.1f\", \$1*8/1000000}")
 echo "$t,$iface,${q:-0}" >> quick.csv
 { [ $(( 10#$(date +%M) % 30 )) -lt 5 ] || awk -v q="${q:-0}" "BEGIN{exit !(q<30)}"; } && { echo "== $t"; networkQuality -s; } >> speed.log 2>&1
 exit 0
