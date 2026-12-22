@@ -1,5 +1,5 @@
 #!/bin/bash
-# One sample: loss/latency to router, Cloudflare, Google; route; quick 5 MB download every run; full speed test every ~30 min, or when the quick one is slow. Run by launchd every 5 min.
+# One sample: loss/latency to router, Cloudflare, Google; route; full speed test every 6 h, or every 30 min while the menu bar app finds the line slow. Run by launchd every 5 min.
 cd ~/netlog
 [ -f ping.csv ] || echo "time,iface,target,loss_pct,min,avg,max,stddev" > ping.csv
 t=$(date '+%F %T')
@@ -16,9 +16,10 @@ for h in ${gw:-192.168.40.1} 201.224.61.136 1.1.1.1 8.8.8.8; do
   echo "$t,$iface,$h,${loss:-100},${rtt:-,,,}" >> ping.csv
 done
 { echo "== $t"; traceroute -n -q 3 -w 2 -m 12 1.1.1.1; } >> traceroute.log 2>&1
-# Quick check: 5 MB is about 2 s at the throttled ~20 Mbps. It reads low on fast lines (TCP ramp-up), so it only flags.
-[ -f quick.csv ] || echo "time,iface,down_mbps" > quick.csv
-q=$(curl -s -o /dev/null -m 20 -w "%{speed_download}" -r 0-4999999 "https://mensura.cdn-apple.com/api/v1/gm/large" | awk "{printf \"%.1f\", \$1*8/1000000}")
-echo "$t,$iface,${q:-0}" >> quick.csv
-{ [ $(( 10#$(date +%M) % 30 )) -lt 5 ] || awk -v q="${q:-0}" "BEGIN{exit !(q<30)}"; } && { echo "== $t"; networkQuality -s; } >> speed.log 2>&1
+# networkQuality moves about 2.3 GB (1.4 down, 0.9 up) on a fast line, so run it rarely.
+# Run it every 6 h, or every 30 min while the app's last check (checks.csv, past 10 min) was slow.
+last=$(grep "^== " speed.log 2>/dev/null | tail -1 | cut -c4-)
+ago=$(( $(date +%s) - $(date -j -f "%F %T" "${last:-1970-01-01 00:00:00}" +%s 2>/dev/null || echo 0) ))
+slow=$(tail -1 checks.csv 2>/dev/null | awk -F, -v since="$(date -v-10M "+%F %T")" '$1 >= since && $5 == "slow"')
+{ [ $ago -ge 21600 ] || { [ -n "$slow" ] && [ $ago -ge 1800 ]; }; } && { echo "== $t"; networkQuality -s; } >> speed.log 2>&1
 exit 0

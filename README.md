@@ -42,7 +42,7 @@ git clone https://github.com/janwirth/masmovil-panama-slowdown ~/netlog
 
 ### `netlog.sh`: log the line every 5 minutes
 
-Each run logs ping loss and latency to the router, `201.224.61.136`, `1.1.1.1` and `8.8.8.8` (`ping.csv`), a traceroute (`traceroute.log`), your own and the router's MAC (`mac.csv`), and a quick 5 MB download (`quick.csv`). A full `networkQuality` test (`speed.log`) runs every 30 minutes, or straight away when the quick download is under 30 Mbps.
+Each run logs ping loss and latency to the router, `201.224.61.136`, `1.1.1.1` and `8.8.8.8` (`ping.csv`), a traceroute (`traceroute.log`), and your own and the router's MAC (`mac.csv`). A full `networkQuality` test (`speed.log`) runs every 6 hours. While the menu bar app's last check (in `checks.csv`) is slow, it runs every 30 minutes instead.
 
 To run it every 5 minutes with launchd:
 
@@ -59,9 +59,37 @@ Gives Wi-Fi a random, locally administered MAC address. It measures the speed be
 
 ![NetlogReset menu: download speed in green, "Watch" Wi-Fi name, "Reset now", "Open log", "Quit"](docs/menu.png)
 
+(The screenshot is from before the EU and Asia rows were added.)
+
 The menu bar shows the download speed from the last full check. Click it to run a full check: the download keeps going until the speed stops climbing (about 15 MB), and the title turns green with that number. White means a check is running. If the speed is still under 50 Mbps after 5 MB, the title turns yellow, and 1 s later red. On red, a window counts down 30 s and then runs `new-mac.sh`. Click "Dismiss" to skip it (this pauses automatic checks for 15 min) or "Do now" to skip the wait.
 
-"Watch \<Wi-Fi name\>" in the menu turns on checks on that network: a quick check every 10 s, which stops as soon as the speed is over 50 Mbps, and a full check every 10 min. The network is identified by the router's MAC address. The app asks for Location access only to show the Wi-Fi name, because macOS hides it otherwise. A quick check on a fast line uses about 1 MB and a full check about 15 MB, so watching uses roughly 11 GB a day.
+"Watch \<Wi-Fi name\>" in the menu turns on checks on that network: a quick check every 30 s, which stops as soon as the speed is over 50 Mbps, and a full check every 10 min. Every check adds a row to `checks.csv`: time, quick or full, Mbps, MB used, and pass, slow or error. The network is identified by the router's MAC address. The app asks for Location access only to show the Wi-Fi name, because macOS hides it otherwise. Opening the menu also tests the speed to Europe (Hetzner, Falkenstein) and Asia (Hetzner, Singapore), one after the other, after the local check. Each downloads 20 MB. Results under 10 minutes old are reused.
+
+### How the checks measure
+
+Measured on this line on 21 December 2026, while it was fast:
+
+- **Local (Apple's `networkQuality` server, one connection):** the speed climbs for about 0.7 s, then levels off at 480–500 Mbps after about 25 MB. A full check stops once the speed has not climbed 10 % for 0.15 s: about 15 MB, showing 310–400 Mbps. `networkQuality` uses several connections and measured 676–724 Mbps at the same time, so one connection always reads lower.
+- **Quick check:** the first megabyte is noise, because TCP is still ramping up. So a quick check needs at least 1 MB and a speed over 50 Mbps to pass. In a slow period the line gives 1–21 Mbps, far from 50, so the limit is safe both ways.
+- **Speed shown:** the rate over the last 0.3 s, not the average since the first byte. The average stays low on a fast line while TCP ramps up.
+- **Europe and Asia:** over a long distance, the speed climbs for 1.5–2.5 s and stays noisy. So these tests time only the second 10 MB of 20 MB: 83–105 Mbps to Germany and 88–124 Mbps to Singapore, on one connection.
+- **Servers:** Cloudflare's speed test answers HTTP 429 when checked every 10 s, so the app uses Apple's server. Hetzner drops connections whose User-Agent contains `CFNetwork`, so the app sends its own.
+
+### Data use
+
+Measured per test with the interface byte counters (`netstat -ib`):
+
+| Test | Data | Before | Now | Per day before | Per day now |
+| --- | --- | --- | --- | --- | --- |
+| `networkQuality` | 1.4 GB down, 0.9 GB up | every 30 min | every 6 h, or 30 min while slow | ~110 GB | ~9 GB |
+| 5 MB download in `netlog.sh` | 7 MB | every 5 min | removed | ~2 GB | 0 |
+| Quick check (app) | ~1 MB | every 10 s | every 30 s | ~9 GB | ~3 GB |
+| Full check (app) | ~15 MB | every 10 min | every 10 min | ~2 GB | ~2 GB |
+| Europe and Asia (app) | 40 MB | – | on opening the menu, at most every 10 min | – | depends on use |
+
+That is about 14 GB a day instead of about 123 GB, while you watch a network and the Mac is awake.
+
+### Build
 
 Build and start it (needs the Xcode command line tools):
 

@@ -34,6 +34,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
     var got = 0
     var first = Date()
     var timers: [Timer] = []
+    let regions = [Region("EU (Falkenstein, DE)", "https://fsn1-speed.hetzner.com/100MB.bin"),
+                   Region("Asia (Singapore)", "https://sin-speed.hetzner.com/100MB.bin")]
+    var regionsDue = false
     let auto = NSMenuItem(title: "Watch this network", action: #selector(toggleAuto), keyEquivalent: "")
     var snooze = Date.distantPast
     let location = CLLocationManager() // macOS shows the Wi-Fi name (SSID) only to apps with Location access
@@ -42,6 +45,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         try? SMAppService.mainApp.register() // start at login
         location.requestWhenInUseAuthorization()
         let menu = NSMenu()
+        regions.forEach { menu.addItem($0.item) }
+        menu.addItem(.separator())
         menu.addItem(auto)
         menu.addItem(withTitle: "Reset now", action: #selector(doNow), keyEquivalent: "")
         menu.addItem(withTitle: "Open log", action: #selector(openLog), keyEquivalent: "")
@@ -54,7 +59,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         seen = t?.header ?? ""
         item.button?.title = t.map { "↓\(Int($0.mbps))" } ?? "↓?"
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.check() }
-        let every = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
+        let every = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
             guard let self, Date() > self.snooze, let n = self.network(), self.enabled.contains(n) else { return }
             self.checkNow(full: Date().timeIntervalSince(self.peakAt) >= 600)
         }
@@ -144,6 +149,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         auto.isEnabled = n != nil
         auto.state = n.map(enabled.contains) == true ? .on : .off
         auto.title = "Watch " + (CWWiFiClient.shared().interface()?.ssid() ?? "this network")
+        // After this local check, test the regions one by one; reuse results under 10 min old (20 MB each).
+        regionsDue = regions.contains { Date().timeIntervalSince($0.at) >= 600 }
         checkNow(full: true)
     }
 
@@ -178,7 +185,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
     var peakText: String? { peak.map { String(format: "↓%.0f", $0) } }
 
     func checkNow(full: Bool) {
-        guard session == nil, reset == nil, panel == nil else { return }
+        guard session == nil, reset == nil, panel == nil, !regions.contains(where: { $0.running }) else { return }
         got = 0
         first = Date()
         best = 0
@@ -213,6 +220,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
             got = 0
             timers.forEach { $0.invalidate() }; timers = []
             session?.invalidateAndCancel(); session = nil
+            record("error_http_\(h.statusCode)", 0)
             show("↓? \(h.statusCode)", .secondaryLabelColor)
             completionHandler(.cancel)
             return
@@ -230,7 +238,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         // Under 1 MB the rate is noise: one early burst can look fast.
         if best > 0 || (got >= 1_000_000 && m > 50) {
             // Over 50 Mbps: a quick check passes here.
-            if !full { finish(.systemGreen, peak ?? m); return }
+            if !full { record("pass", m); finish(.systemGreen, peak ?? m); return }
             // Full check: keep going while TCP still ramps up, so the number is near the real speed.
             // Stop once the rate has not climbed 10 % for 0.15 s: about 15 MB on a 500 Mbps line.
             if m > best * 1.1 { climbAt = Date() }
@@ -251,14 +259,30 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
     func passFull() {
         peak = best
         peakAt = Date()
+        record("pass", best)
         finish(.systemGreen, best)
     }
 
     func slow() {
         guard session != nil, best == 0 else { return }
         let m = mbps
+        record("slow", m)
         finish(.systemRed)
         prompt(m)
+    }
+
+    /// One row per check in checks.csv: a fair record of the line, without extra downloads.
+    /// netlog.sh reads the last row to run a full networkQuality test when the line is slow.
+    func record(_ result: String, _ m: Double) {
+        let path = dir + "/checks.csv"
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        if !FileManager.default.fileExists(atPath: path) {
+            FileManager.default.createFile(atPath: path, contents: "time,kind,down_mbps,mb,result\n".data(using: .utf8))
+        }
+        guard let h = FileHandle(forWritingAtPath: path) else { return }
+        h.seekToEndOfFile()
+        h.write(String(format: "%@,%@,%.1f,%.1f,%@\n", f.string(from: Date()), full ? "full" : "quick", m, Double(got) / 1e6, result).data(using: .utf8)!)
+        h.closeFile()
     }
 
     func finish(_ color: NSColor, _ value: Double? = nil) {
@@ -266,6 +290,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         timers.forEach { $0.invalidate() }; timers = []
         session?.invalidateAndCancel(); session = nil
         show(String(format: "↓%.0f", m), color)
+        if regionsDue && panel == nil { regionsDue = false; runRegions(regions[...]) }
+    }
+
+    // One after another, so the tests do not share the line.
+    func runRegions(_ rest: ArraySlice<Region>) {
+        guard let r = rest.first else { return }
+        r.run { self.runRegions(rest.dropFirst()) }
     }
 
     func show(_ text: String, _ color: NSColor) {
@@ -280,6 +311,54 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
     }
 
     @objc func openLog() { NSWorkspace.shared.open(URL(fileURLWithPath: dir + "/app.log")) }
+}
+
+/// Speed to a far server (Hetzner test files), shown as a menu item.
+/// The rate climbs slowly over a long distance, so download 20 MB and time only the second 10 MB.
+final class Region: NSObject, URLSessionDataDelegate {
+    let name: String, url: URL
+    let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    var at = Date.distantPast
+    var running: Bool { session != nil }
+    var session: URLSession?
+    var got = 0
+    var half: Date?
+    var done: () -> Void = {}
+
+    init(_ name: String, _ url: String) {
+        self.name = name; self.url = URL(string: url)!
+        super.init()
+        item.title = "\(name): –"
+    }
+
+    func run(_ done: @escaping () -> Void) {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForResource = 20
+        let s = URLSession(configuration: c, delegate: self, delegateQueue: .main)
+        var r = URLRequest(url: url)
+        r.setValue("bytes=0-19999999", forHTTPHeaderField: "Range")
+        // Hetzner drops connections whose User-Agent contains "CFNetwork", which URLSession adds by default.
+        r.setValue("NetlogReset/1", forHTTPHeaderField: "User-Agent")
+        session = s; got = 0; half = nil; self.done = done
+        item.title = "\(name): testing…"
+        s.dataTask(with: r).resume()
+    }
+
+    func urlSession(_: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        got += data.count
+        if half == nil && got >= 10_000_000 { half = Date() }
+    }
+
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError e: Error?) {
+        if e == nil, got >= 20_000_000, let h = half {
+            item.title = String(format: "%@: %.0f Mbps", name, Double(got - 10_000_000) * 8 / Date().timeIntervalSince(h) / 1e6)
+        } else {
+            item.title = "\(name): failed"
+        }
+        at = Date()
+        s.finishTasksAndInvalidate(); session = nil
+        done()
+    }
 }
 
 if CommandLine.arguments.dropFirst().first == "--test" {
