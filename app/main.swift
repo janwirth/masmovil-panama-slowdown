@@ -56,7 +56,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.check() }
         let every = Timer(timeInterval: 10, repeats: true) { [weak self] _ in
             guard let self, Date() > self.snooze, let n = self.network(), self.enabled.contains(n) else { return }
-            self.checkNow()
+            self.checkNow(full: Date().timeIntervalSince(self.peakAt) >= 600)
         }
         RunLoop.main.add(every, forMode: .common)
     }
@@ -144,7 +144,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         auto.isEnabled = n != nil
         auto.state = n.map(enabled.contains) == true ? .on : .off
         auto.title = "Watch " + (CWWiFiClient.shared().interface()?.ssid() ?? "this network")
-        checkNow()
+        checkNow(full: true)
     }
 
     // Networks with auto-check on, by router MAC: macOS hides the Wi-Fi name (SSID) from apps without Location access.
@@ -170,21 +170,32 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         return s.isEmpty ? nil : s
     }
 
-    func checkNow() {
+    // Quick check (every 10 s): stop once over 50 Mbps, about 1 MB. Full check (on click, and every 10 min):
+    // keep going until the rate stops climbing, about 15 MB, and keep that as the number in the menu bar.
+    var full = false
+    var peak: Double? // last full check's result
+    var peakAt = Date.distantPast
+    var peakText: String? { peak.map { String(format: "↓%.0f", $0) } }
+
+    func checkNow(full: Bool) {
         guard session == nil, reset == nil, panel == nil else { return }
         got = 0
         first = Date()
+        best = 0
+        self.full = full
         let s = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: .main)
         session = s
         // Apple's networkQuality server: a 4 GB file; ask for the first 50 MB. Cloudflare rate-limits checks every 10 s (HTTP 429).
         var r = URLRequest(url: URL(string: "https://mensura.cdn-apple.com/api/v1/gm/large")!)
         r.setValue("bytes=0-49999999", forHTTPHeaderField: "Range")
         s.dataTask(with: r).resume()
-        show("↓…", .labelColor)
+        show(peakText ?? "↓…", .labelColor) // white: verifying
         after(30) { self.slow() } // no answer at all counts as slow
     }
 
     var samples: [(t: Date, got: Int)] = []
+    var best = 0.0 // highest rate so far; over 0 once the check is green
+    var climbAt = Date() // last time the rate rose 10 % above the previous high
     /// Rate over the last 0.3 s, once there is that much data; before that, since the first byte.
     /// The average since the first byte stays low on a fast line while TCP ramps up.
     var mbps: Double {
@@ -215,23 +226,43 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate, URLSessionData
         got += data.count
         samples.append((Date(), got))
         samples.removeAll { Date().timeIntervalSince($0.t) > 2 }
+        let m = mbps
         // Under 1 MB the rate is noise: one early burst can look fast.
-        if got >= 1_000_000 && mbps > 50 { finish(.systemGreen); return }
+        if best > 0 || (got >= 1_000_000 && m > 50) {
+            // Over 50 Mbps: a quick check passes here.
+            if !full { finish(.systemGreen, peak ?? m); return }
+            // Full check: keep going while TCP still ramps up, so the number is near the real speed.
+            // Stop once the rate has not climbed 10 % for 0.15 s: about 15 MB on a 500 Mbps line.
+            if m > best * 1.1 { climbAt = Date() }
+            best = max(best, m)
+            if Date().timeIntervalSince(climbAt) >= 0.15 { passFull(); return }
+            show(String(format: "↓%.0f", m), .labelColor)
+            return
+        }
         if wasUnder5 && got >= 5_000_000 { after(1) { self.slow() } }
-        show(String(format: "↓%.0f", mbps), got >= 5_000_000 ? .systemYellow : .labelColor)
+        got >= 5_000_000 ? show(String(format: "↓%.0f", m), .systemYellow) : show(peakText ?? String(format: "↓%.0f", m), .labelColor)
     }
 
-    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError _: Error?) { if s === session { slow() } }
+    func urlSession(_ s: URLSession, task: URLSessionTask, didCompleteWithError _: Error?) {
+        guard s === session else { return }
+        best > 0 ? passFull() : slow() // all 50 MB before the rate settled: still a pass
+    }
+
+    func passFull() {
+        peak = best
+        peakAt = Date()
+        finish(.systemGreen, best)
+    }
 
     func slow() {
-        guard session != nil else { return }
+        guard session != nil, best == 0 else { return }
         let m = mbps
         finish(.systemRed)
         prompt(m)
     }
 
-    func finish(_ color: NSColor) {
-        let m = mbps
+    func finish(_ color: NSColor, _ value: Double? = nil) {
+        let m = value ?? mbps
         timers.forEach { $0.invalidate() }; timers = []
         session?.invalidateAndCancel(); session = nil
         show(String(format: "↓%.0f", m), color)
