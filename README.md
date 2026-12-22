@@ -57,9 +57,7 @@ Gives Wi-Fi a random, locally administered MAC address. It measures the speed be
 
 ### `app/`: NetlogReset menu bar app
 
-![NetlogReset menu: download speed in green, "Watch" Wi-Fi name, "Reset now", "Open log", "Quit"](docs/menu.png)
-
-(The screenshot is from before the EU and Asia rows were added.)
+![NetlogReset menu: local download speed in green in the menu bar; EU and Asia speeds; "Watch" Wi-Fi name, "Reset now", "Open log", "Quit"](docs/menu.png)
 
 The menu bar shows the download speed from the last full check. Click it to run a full check: the download keeps going until the speed stops climbing (about 15 MB), and the title turns green with that number. White means a check is running. If the speed is still under 50 Mbps after 5 MB, the title turns yellow, and 1 s later red. On red, a window counts down 30 s and then runs `new-mac.sh`. Click "Dismiss" to skip it (this pauses automatic checks for 15 min) or "Do now" to skip the wait.
 
